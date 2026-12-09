@@ -204,11 +204,31 @@ def add_reminder():
         return jsonify({"error": "time must be HH:MM"}), 400
     if fire_at is not None and not isinstance(fire_at, (int, float)):
         return jsonify({"error": "fire_at must be a unix timestamp"}), 400
+    rid = body.get("id")
+    rid = rid if isinstance(rid, str) and 0 < len(rid) <= 40 else None
     with lock:
+        if rid:                                   # the laptop re-sends a repeating reminder: replace, never duplicate
+            reminders[:] = [r for r in reminders if r.get("id") != rid]
         reminders.append({"time": time_str, "message": message, "display_time": display_time,
-                          "fire_at": fire_at, "notify": body.get("notify", True)})
+                          "fire_at": fire_at, "notify": body.get("notify", True), "id": rid})
         save_data()
     return jsonify({"ok": True})
+
+
+@app.route("/api/reminders/cancel", methods=["POST"])
+def cancel_reminder():
+    """The laptop cancelled a reminder: take it off the phone dashboard too. Reminders without an id are never touched."""
+    if not check_auth():
+        return jsonify({"error": "unauthorized"}), 401
+    rid = (request.get_json(force=True, silent=True) or {}).get("id")
+    with lock:
+        before = len(reminders)
+        if isinstance(rid, str) and rid:
+            reminders[:] = [r for r in reminders if r.get("id") != rid]
+        removed = before - len(reminders)
+        if removed:
+            save_data()
+    return jsonify({"ok": True, "removed": removed})
 
 
 @app.route("/api/test-alert", methods=["POST"])
@@ -233,10 +253,27 @@ def add_timer():
     with lock:
         timer_id = _next_timer_id
         _next_timer_id += 1
+        lid = body.get("lid")
         timers.append({"id": timer_id, "label": label, "end_time": time.time() + seconds,
-                       "notify": body.get("notify", True)})
+                       "notify": body.get("notify", True), "lid": lid if isinstance(lid, int) and not isinstance(lid, bool) else None})
         save_data()
     return jsonify({"ok": True, "id": timer_id})
+
+
+@app.route("/api/timers/cancel", methods=["POST"])
+def cancel_timer():
+    """The laptop cancelled a timer: take it off the phone dashboard. Timers without a laptop id are never touched."""
+    if not check_auth():
+        return jsonify({"error": "unauthorized"}), 401
+    lid = (request.get_json(force=True, silent=True) or {}).get("lid")
+    with lock:
+        before = len(timers)
+        if isinstance(lid, int) and not isinstance(lid, bool):
+            timers[:] = [t for t in timers if t.get("lid") != lid]
+        removed = before - len(timers)
+        if removed:
+            save_data()
+    return jsonify({"ok": True, "removed": removed})
 
 
 def _format_remaining(seconds_left):
